@@ -1,0 +1,109 @@
+name: BackHere Rust
+on:
+  push:
+    branches: [backhere-rust, main]
+    paths: ['browser-companion/**','tests/browser_live.py','native/**', '.github/workflows/native.yml']
+  pull_request:
+    paths: ['browser-companion/**','tests/browser_live.py','native/**', '.github/workflows/native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: browser-companion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node session.test.cjs
+      - run: |
+          python -m venv "$RUNNER_TEMP/testenv"
+          source "$RUNNER_TEMP/testenv/bin/activate"
+          pip install playwright==1.55.0
+          python -m playwright install chromium
+          python ../tests/browser_live.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BackHere-Browser-Companion-0.9.0
+          path: |
+            browser-companion/*
+            !browser-companion/*.cjs
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+          key: ${{ matrix.arch }}
+          cache-on-failure: true
+      - run: cargo test --release --target ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: Check draft encryption without Office
+        shell: powershell
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "draft-test"
+          $env:BH_ACTION = "verify"
+          & ([ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path src/drafts.ps1).Path)))
+      - name: Windows smoke
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "fresh-profile"
+          python migration.py seed
+          if ($LASTEXITCODE) { throw "Legacy fixture failed" }
+          $exe = Get-Item target/${{ matrix.target }}/release/BackHere.exe
+          Write-Host "BackHere.exe $($exe.Length) bytes"
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep 8
+          $p.Refresh()
+          if ($p.HasExited -or !$p.MainWindowHandle -or $p.MainWindowTitle -ne 'BackHere') { throw "Startup failed" }
+          $p.Kill()
+          $p.WaitForExit()
+          python migration.py check
+          if ($LASTEXITCODE) { throw "Legacy profile check failed" }
+          Get-FileHash $exe | Format-List
+      - name: Package portable and installer
+        run: |
+          New-Item -ItemType Directory -Path dist -Force
+          Copy-Item target/${{ matrix.target }}/release/BackHere.exe dist/
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DArch=${{ matrix.arch }} setup.iss
+          if ($LASTEXITCODE) { throw "Installer compile failed" }
+          Get-FileHash dist/*.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
+      - name: Verify installation and uninstall
+        run: |
+          $bin = (Get-Item dist/BackHere-Setup-*.exe).FullName
+          $folder = Join-Path $env:RUNNER_TEMP "installer-test"
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "fresh-profile"
+          $setup = Start-Process $bin -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$folder""" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Install failed" }
+          $app = Start-Process "$folder\BackHere.exe" -PassThru
+          Start-Sleep 8
+          $app.Refresh()
+          if ($app.HasExited -or !$app.MainWindowHandle -or $app.MainWindowTitle -ne 'BackHere') { throw "Installed app failed" }
+          $app.Kill()
+          $app.WaitForExit()
+          $un = Start-Process "$folder\unins000.exe" -ArgumentList "/VERYSILENT /NORESTART" -Wait -PassThru
+          if ($un.ExitCode -ne 0 -or (Test-Path "$folder\BackHere.exe")) { throw "Uninstall failed" }
+          python migration.py check
+          if ($LASTEXITCODE) { throw "Profile missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BackHere-Rust-Windows-${{ matrix.arch }}
+          path: native/dist/*
+          if-no-files-found: error

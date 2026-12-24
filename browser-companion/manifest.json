@@ -1,1 +1,28 @@
-{"manifest_version":3,"name":"BackHere Browser Companion","version":"0.6.1","description":"Save and reopen your browser workspace locally. No account or server.","permissions":["tabs","downloads"],"action":{"default_popup":"popup.html","default_title":"BackHere workspace"},"incognito":"not_allowed"}
+{
+  "manifest_version": 3,
+  "name": "BackHere Browser Companion",
+  "version": "0.9.0",
+  "description": "Save and reopen your browser workspace locally. No account or server.",
+  "permissions": [
+    "tabs",
+    "downloads",
+    "storage",
+    "alarms",
+    "tabGroups"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "BackHere workspace"
+  },
+  "incognito": "not_allowed",
+  "optional_permissions": [
+    "scripting"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

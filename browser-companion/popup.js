@@ -1,21 +1,56 @@
 'use strict';
-const $=id=>document.getElementById(id);let saved=null;
-if(navigator.userAgent.includes('Edg/'))$('browser').value='msedge.exe';
-function status(message){$('status').textContent=message;}
-$('export').addEventListener('click',async()=>{
+const $=id=>document.getElementById(id);
+const status=s=>$('status').textContent=s;
+let saved=null,historyItems=[];
+function select(data){
+ saved=data;
+ $('restore').disabled=!data;
+ status(data?data.windows.length+' цонх · '+data.windows.reduce((n,w)=>n+w.tabs.length,0)+' таб':'Нөөц сонгоно уу');
+}
+async function init(){
+ const prefs=await chrome.storage.local.get(['auto','browser','history','error']);
+ $('browser').value=prefs.browser||(navigator.userAgent.includes('Edg/')?'msedge.exe':'chrome.exe');
+ $('auto').checked=!!prefs.auto;
+ $('scroll').checked=await Session.scrollEnabled();
+ historyItems=prefs.history||[];
+ $('history').replaceChildren(...historyItems.map((h,i)=>new Option(new Date(h.time).toLocaleString(),i)));
+ select(historyItems[0]?.data);
+ if(prefs.error)status(prefs.error);
+}
+$('history').onchange=()=>select(historyItems[$('history').value]?.data);
+$('auto').onchange=async()=>{await chrome.storage.local.set({auto:$('auto').checked,browser:$('browser').value});status($('auto').checked?'Нэг минутын дараа хадгална':'Автомат хадгалалт зогслоо');};
+$('browser').onchange=()=>chrome.storage.local.set({browser:$('browser').value});
+$('scroll').onchange=async()=>{
+ const grant={permissions:['scripting'],origins:Session.origins};
+ try{if($('scroll').checked)await chrome.permissions.request(grant);else await chrome.permissions.remove(grant);}
+ finally{$('scroll').checked=await Session.scrollEnabled();}
+};
+$('clear').onclick=async()=>{
+ if(!confirm('Автомат хадгалалтыг зогсоож дотоод түүхийг устгах уу?'))return;
+ await chrome.storage.local.set({auto:false,history:[],error:''});await init();
+};
+$('export').onclick=async()=>{
  try{
-  const all=await chrome.windows.getAll({populate:true,windowTypes:['normal']});let skipped=0;
-  const windows=all.filter(w=>!w.incognito).map(w=>({tabs:(w.tabs||[]).filter(t=>{const yes=BackHereBrowser.http(t.url);if(!yes)skipped++;return yes;}).map(t=>({url:t.url,title:(t.title||'').slice(0,512),active:t.active,pinned:t.pinned}))})).filter(w=>w.tabs.length);
-  const data=BackHereBrowser.normalize({format:'backhere-browser',version:1,browser:$('browser').value,windows});
-  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);
-  try{await chrome.downloads.download({url,filename:`BackHere-browser-${new Date().toISOString().slice(0,10)}.json`,saveAs:true});status(`Save requested: ${windows.length} windows. ${skipped} unsupported pages excluded. Check your downloads.`);}finally{setTimeout(()=>URL.revokeObjectURL(url),60000);}
+ const data=await Session.capture($('browser').value);
+ const blob=new Blob([JSON.stringify(data)],{type:'application/json'});
+ if(blob.size>5000000)throw Error('5 MB-аас их байна');
+ const url=URL.createObjectURL(blob);
+ try{await chrome.downloads.download({url,filename:'BackHere-'+Date.now()+'.json',saveAs:true});}
+ finally{setTimeout(()=>URL.revokeObjectURL(url),60000);}
  }catch(e){status(e.message);}
-});
-$('file').addEventListener('change',async()=>{
- saved=null;$('restore').disabled=true;
- try{const file=$('file').files[0];if(!file)return;if(file.size>5000000)throw Error('File exceeds 5 MB');saved=BackHereBrowser.normalize(JSON.parse(await file.text()));status(`${saved.windows.length} windows, ${saved.windows.reduce((n,w)=>n+w.tabs.length,0)} tabs ready. New windows will open.`);$('restore').disabled=false;}catch(e){status(e.message);}
-});
-$('restore').addEventListener('click',async()=>{
- if(!saved)return;$('restore').disabled=true;let opened=0;
- try{for(const w of saved.windows){const made=await chrome.windows.create({url:w.tabs.map(t=>t.url),focused:false});for(let i=0;i<w.tabs.length;i++){if(made.tabs?.[i])await chrome.tabs.update(made.tabs[i].id,{pinned:w.tabs[i].pinned});}const active=w.tabs.findIndex(t=>t.active);if(active>=0&&made.tabs?.[active])await chrome.tabs.update(made.tabs[active].id,{active:true});opened++;}status(`Opened ${opened} windows. Existing windows were preserved.`);}catch(e){status(`Opened ${opened} windows before error: ${e.message}. Retry may duplicate them.`);}finally{$('restore').disabled=false;}
-});
+};
+$('file').onchange=async()=>{
+ select(null);
+ try{const f=$('file').files[0];if(!f)return;if(f.size>5000000)throw Error('5 MB-аас их байна');select(Session.normalize(JSON.parse(await f.text())));}
+ catch(e){status(e.message);}
+};
+$('restore').onclick=async()=>{
+ if(!saved||!confirm('Сонгосон цонх, табуудыг сэргээх үү? Зөвхөн итгэлтэй эх сурвалжийн нөөцийг нээнэ үү.'))return;
+ $('restore').disabled=true;
+ try{
+ const result=await chrome.runtime.sendMessage({action:'restore',data:saved});
+ if(result.error)throw Error(result.error);
+ status('Шинээр нээсэн '+result.opened+' · Хэвээр ашигласан '+result.reused+' · Алдаа '+result.missed);
+ }catch(e){status(e.message);}finally{$('restore').disabled=false;}
+};
+init().catch(e=>status(e.message));

@@ -22,3 +22,14 @@ Name: "{autoprograms}\BackHere Rust"; Filename: "{app}\BackHere.exe"
 
 [Run]
 Filename: "{app}\BackHere.exe"; Description: "BackHere"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Line: String;
+begin
+  if CurUninstallStep = usUninstall then
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'BackHere', Line) then
+      if Pos(Lowercase(ExpandConstant('{app}\BackHere.exe')), Lowercase(Line)) > 0 then
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'BackHere');
+end;

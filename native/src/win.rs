@@ -6,7 +6,13 @@ use uuid::Uuid;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
 pub fn single()->bool{unsafe{
  let lock=CreateMutexW(null(),0,wide(r"Local\BackHere.Desktop.v1").as_ptr());
- !lock.is_null() && GetLastError()!=ERROR_ALREADY_EXISTS
+ if lock.is_null(){return false}
+ if GetLastError()==ERROR_ALREADY_EXISTS{
+ let signal=OpenEventW(EVENT_MODIFY_STATE,0,wide(r"Local\BackHere.Show.v1").as_ptr());
+ if !signal.is_null(){SetEvent(signal);CloseHandle(signal);}
+ return false
+ }
+ true
 }}
 pub fn launch(target:&str,pos:&str)->Result<()>{
  ensure!(crate::db::valid(target),"Хаяг буруу байна");
@@ -36,17 +42,37 @@ pub fn shortcut(value:&str)->Option<(u32,u32)>{
  for k in keys{mask|=match k.as_str(){"ALT"=>MOD_ALT,"CTRL"=>MOD_CONTROL,"SHIFT"=>MOD_SHIFT,_=>return None};}
  Some((mask,last.as_bytes()[0] as u32))
 }
-pub fn keys(ctx:eframe::egui::Context,hotkey:&str)->Receiver<Option<(String,String,String)>>{
+pub struct Keys{pub rx:Receiver<Option<(String,String,String)>>,pub thread:u32}
+impl Drop for Keys{fn drop(&mut self){if self.thread!=0{unsafe{PostThreadMessageW(self.thread,WM_QUIT,0,0);}}}}
+pub fn listen(ctx:eframe::egui::Context){
+ std::thread::spawn(move||unsafe{
+ let h=CreateEventW(null(),0,0,wide(r"Local\BackHere.Show.v1").as_ptr());
+ if h.is_null(){return}
+ while WaitForSingleObject(h,INFINITE)==WAIT_OBJECT_0{
+ ctx.data_mut(|d|d.insert_temp(eframe::egui::Id::new("tray-event"),String::from("show")));
+ ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+ ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+ ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+ ctx.request_repaint();
+ }
+ CloseHandle(h);
+ });
+}
+pub fn keys(ctx:eframe::egui::Context,hotkey:&str)->Keys{
+ let(ready,started)=std::sync::mpsc::channel();
  let (mask,vk)=shortcut(hotkey).unwrap_or((MOD_ALT|MOD_CONTROL|MOD_NOREPEAT,66));
  let(tx,rx)=std::sync::mpsc::channel();
  std::thread::spawn(move||unsafe{
- if RegisterHotKey(null_mut(),1,mask,vk)==0{let _=tx.send(None);ctx.request_repaint();return}
+ if RegisterHotKey(null_mut(),1,mask,vk)==0{let _=ready.send(0);let _=tx.send(None);ctx.request_repaint();return}
  let mut m:MSG=std::mem::zeroed();
+ PeekMessageW(&mut m,null_mut(),0,0,PM_NOREMOVE);
+ let _=ready.send(GetCurrentThreadId());
  while GetMessageW(&mut m,null_mut(),0,0)>0{
  if m.message==0x312 {let h=GetForegroundWindow();let text=title(h);let (target,pos)=capture(h).unwrap_or_default();if tx.send(Some((text,target,pos))).is_err(){break}ctx.request_repaint();}
  }
+ UnregisterHotKey(null_mut(),1);
  });
- rx
+ Keys{rx,thread:started.recv().unwrap_or(0)}
 }
 unsafe fn identity(h:HWND)->Option<(u32,u64)>{
  let mut pid=0;GetWindowThreadProcessId(h,&mut pid);
@@ -224,4 +250,10 @@ pub fn reopen(w:&Value,local:bool,stop:&std::sync::atomic::AtomicBool)->Result<S
  ensure!(local && approved_exe(exe),"Гараар нээнэ үү");
  std::process::Command::new(exe).spawn()?;
  Ok("Программыг нээлээ".into())
+}
+
+pub fn current()->Vec<Value>{
+ let mut items:Vec<Value>=vec![];
+ unsafe{EnumWindows(Some(visit),&mut items as *mut _ as isize);}
+ items
 }

@@ -21,8 +21,11 @@ impl App{
  ensure!(self.ws.worker.is_none(),"Ажиллаж байна");
  let name=if auto||self.name.trim().is_empty(){format!("{} {}",if auto{"Auto"}else{"Workspace"},now() as u64)}else{self.name.clone()};
  let id=self.id.clone();
+ self.ws.stop=Default::default();
+ let stop=self.ws.stop.clone();
  self.ws.worker=Some(std::thread::spawn(move||{
  let mut s=win::snapshot(&name,&id)?;
+ if stop.load(Ordering::Relaxed){return Ok((None,vec!["Зогсоолоо".into()]))}
  s["automatic"]=auto.into();
  let log=s["warnings"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(str::to_owned)).collect();
  Ok((Some(s),log))
@@ -129,11 +132,12 @@ impl App{
  let device=self.id.clone();
  self.ws.worker=Some(std::thread::spawn(move||{
  let mut log=vec![];
+ let mut launched=std::collections::HashSet::new();
  for w in selected{
  if stop.load(Ordering::Relaxed){log.push("Зогсоолоо".into());break}
  let one=serde_json::json!({"machine":device,"windows":[w]});
  let result=if local && win::restore(&one,&device)?==1{"Байрлалыг сэргээлээ".into()}
- else{win::reopen(&w,local,&stop).unwrap_or_else(|e|e.to_string())};
+ else{reopen_and_place(&w,local,&stop,&mut launched).unwrap_or_else(|e|e.to_string())};
  log.push(format!("{} · {}",w["title"],result));
  }
  Ok((None,log))
@@ -149,4 +153,26 @@ impl App{
  }
  Ok(())
  }
+}
+
+fn reopen_and_place(w:&Value,local:bool,stop:&AtomicBool,launched:&mut std::collections::HashSet<String>)->Result<String>{
+ let exe=w["exe"].as_str().unwrap_or_default().to_lowercase();
+ let before=win::current();
+ let app_only=w["target"]=="" && w["tabs"].as_array().is_none_or(|v|v.is_empty());
+ if app_only {ensure!(!launched.contains(&exe),"Аль хэдийн нээгдсэн");}
+ let report=win::reopen(w,local,stop)?;
+ if app_only {launched.insert(exe.clone());}
+ if exe.is_empty() || !local{return Ok(report)}
+ for _ in 0..30{
+ if stop.load(Ordering::Relaxed){break}
+ std::thread::sleep(Duration::from_millis(200));
+ for mut candidate in win::current(){
+ if before.iter().any(|previous|previous["hwnd"]==candidate["hwnd"]){continue}
+ if candidate["exe"].as_str().unwrap_or_default().to_lowercase()!=exe{continue}
+ candidate["rect"]=w["rect"].clone();candidate["show"]=w["show"].clone();
+ let fresh=serde_json::json!({"machine":"local","windows":[candidate]});
+ if win::restore(&fresh,"local")?==1{return Ok(format!("{report} · Байрлалыг сэргээлээ"))}
+ }
+ }
+ Ok(format!("{report} · Байрлалыг шалгана уу"))
 }

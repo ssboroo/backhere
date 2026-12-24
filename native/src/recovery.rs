@@ -47,6 +47,7 @@ pub fn restore(db:&mut Connection,dir:&Path,path:&Path)->Result<()>{
  }
  drop(source);
  backup(db,dir)?;
+ db::export(db,&dir.join("backups").join(format!("before-restore-{}.json",Uuid::new_v4())))?;
  let tx=db.transaction()?;
  tx.execute("DELETE FROM spots",[])?;
  for row in rows{db::save(&tx,&row,true)?;}
@@ -107,4 +108,30 @@ pub fn attach(db:&mut Connection,s:&Value,path:&Path)->Result<()>{
  assert!(restore(&mut db,&dir,&file).is_err());
  assert_eq!(db::sessions(&db)?.len(),21);
  drop(db);std::fs::remove_dir_all(dir)?;Ok(())
+}
+
+pub fn daily(db:&Connection,dir:&Path)->Result<()>{
+ let folder=dir.join("backups");std::fs::create_dir_all(&folder)?;
+ let day=(crate::now()/86400.) as u64;
+ let file=folder.join(format!("native-{day}.sqlite3"));
+ let tmp=file.with_extension("partial");
+ db.backup(rusqlite::DatabaseName::Main,&tmp,None)?;
+ verify(&readonly(&tmp)?)?;
+ std::fs::rename(tmp,file)?;
+ for entry in std::fs::read_dir(folder)?.flatten(){
+ let name=entry.file_name().to_string_lossy().into_owned();
+ if name.strip_prefix("native-").and_then(|v|v.strip_suffix(".sqlite3")).and_then(|v|v.parse::<u64>().ok()).is_some_and(|v|v.saturating_add(7)<=day){let _=std::fs::remove_file(entry.path());}
+ }
+ Ok(())
+}
+pub fn report(dir:&Path,category:&str){
+ use std::io::Write;
+ let log=dir.join("backhere.log");
+ if log.metadata().is_ok_and(|m|m.len()>=500000){
+ let _=std::fs::rename(dir.join("backhere.log.1"),dir.join("backhere.log.2"));
+ let _=std::fs::rename(&log,dir.join("backhere.log.1"));
+ }
+ if let Ok(mut f)=std::fs::OpenOptions::new().append(true).create(true).open(log){
+ let _=writeln!(f,"{}  {category}",crate::now() as u64);
+ }
 }

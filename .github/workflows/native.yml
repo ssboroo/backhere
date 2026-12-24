@@ -57,6 +57,23 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DArch=${{ matrix.arch }} setup.iss
           if ($LASTEXITCODE) { throw "Installer compile failed" }
           Get-FileHash dist/*.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
+      - name: Verify installation and uninstall
+        run: |
+          $bin = (Get-Item dist/BackHere-Setup-*.exe).FullName
+          $folder = Join-Path $env:RUNNER_TEMP "installer-test"
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "fresh-profile"
+          $setup = Start-Process $bin -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$folder""" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Install failed" }
+          $app = Start-Process "$folder\BackHere.exe" -PassThru
+          Start-Sleep 8
+          $app.Refresh()
+          if ($app.HasExited -or !$app.MainWindowHandle -or $app.MainWindowTitle -ne 'BackHere') { throw "Installed app failed" }
+          $app.Kill()
+          $app.WaitForExit()
+          $un = Start-Process "$folder\unins000.exe" -ArgumentList "/VERYSILENT /NORESTART" -Wait -PassThru
+          if ($un.ExitCode -ne 0 -or (Test-Path "$folder\BackHere.exe")) { throw "Uninstall failed" }
+          python migration.py check
+          if ($LASTEXITCODE) { throw "Profile missing" }
       - uses: actions/upload-artifact@v4
         with:
           name: BackHere-Rust-Windows-${{ matrix.arch }}

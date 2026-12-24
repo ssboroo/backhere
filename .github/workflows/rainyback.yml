@@ -2,6 +2,8 @@ name: Rainyback
 on:
   push:
     paths: ['rainyback/**', '.github/workflows/rainyback.yml']
+  pull_request:
+    paths: ['rainyback/**', '.github/workflows/rainyback.yml']
   workflow_dispatch:
 permissions:
   contents: read

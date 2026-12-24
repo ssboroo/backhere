@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::Value;
 use std::sync::mpsc::{self,Receiver};
-use windows_sys::Win32::{Foundation::*,UI::{WindowsAndMessaging::*,Input::KeyboardAndMouse::*},System::Threading::GetCurrentThreadId};
+use windows_sys::Win32::{UI::{WindowsAndMessaging::*,Input::KeyboardAndMouse::*},System::Threading::GetCurrentThreadId};
 use std::ptr::null_mut;
 pub struct Live{
  thread:u32,events:Receiver<u32>,windows:Vec<Value>,focus:usize,unavailable:Vec<u32>

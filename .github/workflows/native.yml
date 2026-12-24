@@ -2,13 +2,35 @@ name: BackHere Rust
 on:
   push:
     branches: [backhere-rust, main]
-    paths: ['native/**', '.github/workflows/native.yml']
+    paths: ['browser-companion/**','tests/browser_live.py','native/**', '.github/workflows/native.yml']
   pull_request:
-    paths: ['native/**', '.github/workflows/native.yml']
+    paths: ['browser-companion/**','tests/browser_live.py','native/**', '.github/workflows/native.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  browser:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: browser-companion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node session.test.cjs
+      - run: |
+          python -m venv "$RUNNER_TEMP/testenv"
+          source "$RUNNER_TEMP/testenv/bin/activate"
+          pip install playwright==1.55.0
+          python -m playwright install chromium
+          python ../tests/browser_live.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BackHere-Browser-Companion-0.9.0
+          path: |
+            browser-companion/*
+            !browser-companion/*.cjs
   native:
     strategy:
       fail-fast: false

@@ -1,10 +1,9 @@
-# BackHere Browser Companion 0.6.1
-For Chromium browsers (Chrome, Edge, Brave, Vivaldi, Opera). No server, account or host permission.
+# BackHere Browser Companion 0.9.0
 
-1. Extract this ZIP to a permanent folder.
-2. Open your browser's Extensions management page, enable Developer mode, choose **Load unpacked**, and select the extracted folder containing manifest.json.
-3. Pin BackHere, click it, choose the correct browser, and **Save browser workspace**.
-4. In BackHere desktop, capture a workspace while that browser is open, select the workspace, and choose **Import browser tabs** with the saved JSON.
-5. Alternatively, choose the JSON inside this extension and explicitly open its tabs in new windows. This also restores pinned/active tabs.
+Chrome, Edge, Brave, Opera, Vivaldi дээр ZIP-ийг байнгын хавтаст задлаад Extensions → Developer mode → Load unpacked командаар manifest.json байгаа хавтсыг сонгоно. Өмнөх нэмэлтээ шинэчлэхдээ хадгалсан JSON-аа эхлээд экспортлоно.
 
-Only HTTP/HTTPS URLs are saved (up to 64 windows / 200 tabs per window). Private windows, internal pages, browser history, cookies, passwords, page forms and unsaved contents are excluded. Export files contain browsing URLs/titles in plain text: store them privately. Desktop restore opens tab URLs; use the extension to restore pinned/active tab flags. Existing browser windows are preserved, so restoring repeatedly can create duplicates. Browser security restrictions may prevent some pages loading. Firefox is not supported by this companion.
+Сэргээх товч нь сонгосон хувилбарын энгийн HTTP/HTTPS цонх, табын дараалал, бэхэлсэн болон идэвхтэй таб, байрлал, хэмжээг сэргээнэ. Ижил хаягтай табууд ижил дараалалтай байгаа цонхыг дахин ашиглана. Өөрчлөгдсөн жагсаалтад шинэ цонх нээгдэх тул зарим таб давхцаж болно. Шинэ цонхонд бүлгийг дэмждэг хөтөч дээр бүлгийг дахин үүсгэнэ.
+
+Минут тутмын хадгалалт анх унтраалттай. Идэвхжүүлбэл сүүлийн тав хүртэлх өөр хувилбарыг браузерын локал санд хадгална. Хувийн таб, дотоод хуудас, маягт, cookie болон нууц үг оруулахгүй. URL-д хувийн мэдээлэл байж болно. Экспорт болон дотоод сан шифрлэгдээгүй.
+
+Гүйлгэсэн байрлал анх унтраалттай. Сайтын зөвшөөрөл өгвөл хуудасны үндсэн гүйлгээг хадгалж, шинээр нээгдсэн хуудсанд сэргээхийг оролдоно. Хожуу ачаалдаг сайт, урт жагсаалт, дотоод гүйлгээ, хамгаалалттай хуудсанд тохирохгүй байж болно. Браузерын нэмэлтийн JSON-ийг BackHere desktop-д оруулж болно. Бүлэг ба гүйлгээг сэргээхдээ нэмэлт дотор нээнэ.

@@ -291,11 +291,11 @@ mod session_test{
  let mut ok=false;
  if let Some(h)=present{unsafe{
  ShowWindowAsync(h,SW_SHOWMINNOACTIVE);
- std::thread::sleep(std::time::Duration::from_millis(300));
- let mini=IsIconic(h)!=0;
+ let mini=(0..100).any(|_|{std::thread::sleep(std::time::Duration::from_millis(50));IsIconic(h)!=0});
  ShowWindowAsync(h,SW_RESTORE);
- std::thread::sleep(std::time::Duration::from_millis(300));
- ok=mini && IsIconic(h)==0 && title(h)==label;
+ let normal=(0..100).any(|_|{std::thread::sleep(std::time::Duration::from_millis(50));IsIconic(h)==0});
+ eprintln!("minimized={mini} restored={normal} text={} identity={}",title(h)==label,found.as_ref().and_then(same).is_some());
+ ok=mini && normal && title(h)==label && found.as_ref().and_then(same).is_some();
  }}
  let _=child.kill();let _=child.wait();
  assert!(ok);

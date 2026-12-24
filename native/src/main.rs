@@ -2,6 +2,8 @@
 mod auth;
 fn now()->f64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()}
 mod db;
+mod live;
+mod drafts;
 mod recovery;
 mod workspace;
 mod lang;
@@ -17,6 +19,7 @@ const MINT:Color32=Color32::from_rgb(94,230,193);
 const INK:Color32=Color32::from_rgb(13,21,35);
 const CARD:Color32=Color32::from_rgb(25,39,58);
 struct App{
+ live:live::Live,drafts:drafts::Drafts,
  ws:workspace::Workspace,oldest:bool,
  hotkey:String,active_key:String,tray:Option<tray_icon::TrayIcon>,hide:bool,exit:bool,background:bool,
  dir:PathBuf,db:Connection,id:String,license:String,allowed:bool,key:String,
@@ -52,7 +55,7 @@ impl App{
  let theme=db.query_row("SELECT value FROM settings WHERE key='theme'",[],|r|r.get::<_,String>(0)).unwrap_or_else(|_|"dark".into()).to_lowercase();
  apply_theme(ctx,&theme);
  let rx=win::keys(ctx.clone(),&hotkey);
- Ok(Self{project:String::new(),inspect:None,theme,ws:workspace::Workspace::init(&db),oldest:false,hotkey:hotkey.clone(),active_key:hotkey,tray,hide,exit:false,background:std::env::args().any(|s|s=="--background"),dir,db,id,allowed,license,rows,sessions,key:String::new(),query:String::new(),page:0,draft:Spot::default(),editing:false,msg:String::new(),name:String::new(),focus:false,rx,tick:Instant::now(),delete:String::new()})
+ Ok(Self{live:live::Live::start(ctx.clone()),drafts:drafts::Drafts::init(&db),project:String::new(),inspect:None,theme,ws:workspace::Workspace::init(&db),oldest:false,hotkey:hotkey.clone(),active_key:hotkey,tray,hide,exit:false,background:std::env::args().any(|s|s=="--background"),dir,db,id,allowed,license,rows,sessions,key:String::new(),query:String::new(),page:0,draft:Spot::default(),editing:false,msg:String::new(),name:String::new(),focus:false,rx,tick:Instant::now(),delete:String::new()})
  }
  fn access(&mut self)->Result<()>{
  self.allowed=false;
@@ -88,6 +91,9 @@ impl App{
  }
  if ui.button(tr("cancel")).clicked()||ui.input(|i|i.key_pressed(Key::Escape)){self.editing=false;self.msg.clear();}
  Ok(())
+ }
+ fn resume_page(&mut self,ui:&mut egui::Ui)->Result<()>{
+ self.live_panel(ui)?;self.draft_controls(ui)
  }
  fn settings(&mut self,ui:&mut egui::Ui)->Result<()>{
  ui.label(tr("appearance"));
@@ -212,6 +218,7 @@ impl eframe::App for App{
  if action=="new"{self.new_spot(String::new());}}
  }
  }
+ self.live_events(ctx);self.draft_tick(ctx);
  if let Err(e)=self.poll(ctx){self.msg=e.to_string();}
  ctx.request_repaint_after(Duration::from_secs(60));
  if self.tick.elapsed().as_secs()>=60{self.tick=Instant::now();if let Err(e)=recovery::daily(&self.db,&self.dir){recovery::report(&self.dir,"backup");self.msg=e.to_string();}if let Err(e)=self.access(){self.msg=e.to_string();}}
@@ -228,11 +235,11 @@ impl eframe::App for App{
  if self.allowed && primary(ui,tr("new")){self.new_spot(String::new());}
  ui.add_space(12.);
  ui.add_enabled_ui(!self.editing,|ui|{
- for(i,label)in [tr("active"),tr("pinned"),tr("done"),tr("sessions"),tr("settings")].iter().enumerate(){
+ for(i,label)in [tr("active"),tr("pinned"),tr("done"),tr("sessions"),tr("settings"),"Сэргээх"].iter().enumerate(){
  if ui.selectable_label(self.page==i,*label).clicked(){self.project.clear();self.inspect=None;self.page=i;self.msg.clear();self.query.clear();self.delete.clear();}
  }
  });
- ui.separator();ui.weak(&self.active_key);ui.colored_label(MINT,&self.license);ui.weak("0.8.0  /  Rust");
+ ui.separator();if ui.button("Сессээ хадгалах").clicked(){self.page=5;}ui.weak(&self.active_key);ui.colored_label(MINT,&self.license);ui.weak("0.9.0  /  Rust");
  });
  if let Some(s)=self.inspect.clone(){
  let mut open=true;
@@ -250,7 +257,7 @@ impl eframe::App for App{
  if !self.msg.is_empty(){ui.colored_label(Color32::LIGHT_YELLOW,&self.msg);}
  let result=egui::ScrollArea::vertical().id_salt((self.page,self.editing)).show(ui,|ui|{
  ui.spacing_mut().text_edit_width=ui.available_width();
- if self.editing{self.editor(ui)}else{match self.page{3=>self.spaces(ui),4=>self.settings(ui),_=>self.home(ui)}}
+ if self.editing{self.editor(ui)}else{match self.page{3=>self.spaces(ui),4=>self.settings(ui),5=>self.resume_page(ui),_=>self.home(ui)}}
  }).inner;
  if let Err(e)=result{recovery::report(&self.dir,"operation");self.msg=e.to_string();ctx.request_repaint();}
  });

@@ -257,3 +257,48 @@ pub fn current()->Vec<Value>{
  unsafe{EnumWindows(Some(visit),&mut items as *mut _ as isize);}
  items
 }
+
+pub fn same(w:&Value)->Option<HWND>{
+ let h=w["hwnd"].as_u64()? as HWND;
+ if h.is_null(){return None}
+ let (pid,started)=unsafe{identity(h)}?;
+ (w["pid"]==pid && w["started"]==started).then_some(h)
+}
+
+#[cfg(test)]
+mod session_test{
+ use super::*;
+ #[test]
+ #[ignore]
+ fn child_edit(){
+ unsafe{
+ let title=std::env::var("BH_TEST_TITLE").unwrap();
+ let h=CreateWindowExW(0,wide("EDIT").as_ptr(),wide(&title).as_ptr(),WS_OVERLAPPEDWINDOW|WS_VISIBLE,10,10,400,220,null_mut(),null_mut(),null_mut(),null());
+ assert!(!h.is_null());
+ let mut msg:MSG=std::mem::zeroed();
+ while GetMessageW(&mut msg,null_mut(),0,0)>0{TranslateMessage(&msg);DispatchMessageW(&msg);}
+ }
+ }
+ #[test]
+ fn preserve_live_editor(){
+ let label=Uuid::new_v4().to_string();
+ let mut child=std::process::Command::new(std::env::current_exe().unwrap()).env("BH_TEST_TITLE",&label).args(["--ignored","--exact","win::session_test::child_edit"]).spawn().unwrap();
+ let found=(0..80).find_map(|_|{
+ std::thread::sleep(std::time::Duration::from_millis(100));
+ current().into_iter().find(|w|w["pid"]==child.id() && w["title"]==label)
+ });
+ let present=found.as_ref().and_then(same);
+ let mut ok=false;
+ if let Some(h)=present{unsafe{
+ ShowWindowAsync(h,SW_SHOWMINNOACTIVE);
+ std::thread::sleep(std::time::Duration::from_millis(300));
+ let mini=IsIconic(h)!=0;
+ ShowWindowAsync(h,SW_RESTORE);
+ std::thread::sleep(std::time::Duration::from_millis(300));
+ ok=mini && IsIconic(h)==0 && title(h)==label;
+ }}
+ let _=child.kill();let _=child.wait();
+ assert!(ok);
+ assert!(found.as_ref().and_then(same).is_none());
+ }
+}

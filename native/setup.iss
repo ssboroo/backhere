@@ -1,11 +1,11 @@
 [Setup]
 AppId=RainyStudio.BackHere.Rust
 AppName=BackHere
-AppVersion=0.8.0
+AppVersion=0.9.0
 DefaultDirName={localappdata}\Programs\BackHere-Rust
 PrivilegesRequired=lowest
 OutputDir=dist
-OutputBaseFilename=BackHere-Setup-0.8.0-{#Arch}
+OutputBaseFilename=BackHere-Setup-0.9.0-{#Arch}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

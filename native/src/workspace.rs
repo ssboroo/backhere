@@ -11,6 +11,7 @@ fn confirm(text:&str)->bool{
  .set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes
 }
 impl Workspace{
+ pub fn busy(&self)->bool{self.worker.is_some()}
  pub fn init(db:&Connection)->Self{
  Self{auto:db.query_row("SELECT value FROM settings WHERE key='auto_workspace'",[],|r|r.get::<_,String>(0)).unwrap_or_default()=="1",last:Instant::now(),excluded:Default::default(),worker:None,stop:Default::default(),log:vec![]}
  }
@@ -62,8 +63,9 @@ impl App{
  Ok(())
  }
  pub fn spaces(&mut self,ui:&mut egui::Ui)->Result<()>{
+ self.live_panel(ui)?;
  ui.heading(tr("sessions"));
- ui.label("Цонхны гарчиг, файл, вэб хаяг хадгалагдана. Хадгалаагүй өөрчлөлтийг сэргээхгүй.");
+ ui.label("Цонхны гарчиг, файл, вэб хаяг хадгалагдана. Энгийн байрлалын нөөцөд хадгалаагүй агуулга орохгүй.");
  if self.ws.worker.is_some(){
  ui.spinner();
  if ui.button(tr("stop")).clicked(){self.ws.stop.store(true,Ordering::Relaxed);}
@@ -83,9 +85,7 @@ impl App{
  self.access()?;recovery::remember(&mut self.db,&db::browser(&path)?)?;self.reload()?;
  }
  }
- if ui.button(tr("hibernate")).clicked() && confirm("Windows нээлттэй ажлыг дискэнд хадгалаад компьютерийг унтраана. Одоо ичээнд оруулах уу?"){
- self.access()?;win::hibernate()?;
- }
+
  }
  for i in 0..self.sessions.len(){
  let s=&self.sessions[i];

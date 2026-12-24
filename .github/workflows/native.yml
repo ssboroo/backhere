@@ -10,6 +10,14 @@ permissions:
   contents: read
 jobs:
   native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
     runs-on: windows-latest
     defaults:
       run:
@@ -18,18 +26,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+          key: ${{ matrix.arch }}
           cache-on-failure: true
-      - run: cargo test --release
-      - run: cargo build --release
+      - run: cargo test --release --target ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
       - name: Windows smoke
         run: |
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "fresh-profile"
           python migration.py seed
           if ($LASTEXITCODE) { throw "Legacy fixture failed" }
-          $exe = Get-Item target/release/BackHere.exe
+          $exe = Get-Item target/${{ matrix.target }}/release/BackHere.exe
           Write-Host "BackHere.exe $($exe.Length) bytes"
           $p = Start-Process $exe.FullName -PassThru
           Start-Sleep 8
@@ -40,8 +50,15 @@ jobs:
           python migration.py check
           if ($LASTEXITCODE) { throw "Legacy profile check failed" }
           Get-FileHash $exe | Format-List
+      - name: Package portable and installer
+        run: |
+          New-Item -ItemType Directory -Path dist -Force
+          Copy-Item target/${{ matrix.target }}/release/BackHere.exe dist/
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DArch=${{ matrix.arch }} setup.iss
+          if ($LASTEXITCODE) { throw "Installer compile failed" }
+          Get-FileHash dist/*.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: BackHere-Rust-Windows-x64
-          path: native/target/release/BackHere.exe
+          name: BackHere-Rust-Windows-${{ matrix.arch }}
+          path: native/dist/*
           if-no-files-found: error

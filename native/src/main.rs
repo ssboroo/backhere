@@ -2,6 +2,8 @@
 mod auth;
 fn now()->f64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()}
 mod db;
+mod recovery;
+mod workspace;
 mod lang;
 mod tray;
 use lang::tr;
@@ -15,6 +17,7 @@ const MINT:Color32=Color32::from_rgb(94,230,193);
 const INK:Color32=Color32::from_rgb(13,21,35);
 const CARD:Color32=Color32::from_rgb(25,39,58);
 struct App{
+ ws:workspace::Workspace,oldest:bool,
  hotkey:String,active_key:String,tray:Option<tray_icon::TrayIcon>,hide:bool,exit:bool,background:bool,
  dir:PathBuf,db:Connection,id:String,license:String,allowed:bool,key:String,
  rows:Vec<Spot>,sessions:Vec<serde_json::Value>,page:usize,query:String,
@@ -46,7 +49,7 @@ impl App{
  let hide=db.query_row("SELECT value FROM settings WHERE key='close_tray'",[],|r|r.get::<_,String>(0)).unwrap_or_else(|_|"0".into())=="1";
  let hotkey=db.query_row("SELECT value FROM settings WHERE key='hotkey'",[],|r|r.get::<_,String>(0)).unwrap_or_else(|_|"Ctrl+Alt+B".into());
  let rx=win::keys(ctx.clone(),&hotkey);
- Ok(Self{hotkey:hotkey.clone(),active_key:hotkey,tray,hide,exit:false,background:std::env::args().any(|s|s=="--background"),dir,db,id,allowed,license,rows,sessions,key:String::new(),query:String::new(),page:0,draft:Spot::default(),editing:false,msg:String::new(),name:String::new(),focus:false,rx,tick:Instant::now(),delete:String::new()})
+ Ok(Self{ws:workspace::Workspace::init(&db),oldest:false,hotkey:hotkey.clone(),active_key:hotkey,tray,hide,exit:false,background:std::env::args().any(|s|s=="--background"),dir,db,id,allowed,license,rows,sessions,key:String::new(),query:String::new(),page:0,draft:Spot::default(),editing:false,msg:String::new(),name:String::new(),focus:false,rx,tick:Instant::now(),delete:String::new()})
  }
  fn access(&mut self)->Result<()>{
  self.allowed=false;
@@ -124,58 +127,8 @@ impl App{
  if let Some(p)=rfd::FileDialog::new().add_filter("JSON",&["json"]).pick_file(){
  self.access()?;db::import(&mut self.db,&p)?;self.reload()?;self.msg="Нөөцийг нэгтгэлээ".into();}
  }
+ self.backup_controls(ui)?;
  if ui.button(tr("openData")).clicked(){win::launch(&self.dir.display().to_string(),"")?;}
- Ok(())
- }
- fn spaces(&mut self,ui:&mut egui::Ui)->Result<()>{
- ui.heading(tr("sessions"));
- ui.label("Нээлттэй цонхны гарчиг болон байрлалыг хадгална. Хаасан программыг дахин нээхгүй.");
- ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Ажлын орчны нэр"));
- if self.allowed && primary(ui,tr("saveWorkspace")){
- self.access()?;
- let snap=win::snapshot(&self.name,&self.id)?;
- let tx=self.db.transaction()?;db::insert_session(&tx,&snap)?;tx.commit()?;
- self.name.clear();self.reload()?;
- }
- if self.allowed && ui.button(tr("importTabs")).clicked(){
- if let Some(path)=rfd::FileDialog::new().add_filter("JSON",&["json"]).pick_file(){
- self.access()?;
- let s=db::browser(&path)?;
- let tx=self.db.transaction()?;db::insert_session(&tx,&s)?;tx.commit()?;self.reload()?;
- }
- }
- for i in 0..self.sessions.len(){
- let s=&self.sessions[i];
- let id=s["id"].as_str().unwrap_or("").to_owned();
- let n=s["windows"].as_array().map_or(0,Vec::len);
- ui.separator();
- ui.label(format!("{}   ·   {} цонх",s["name"].as_str().unwrap_or(""),n));
- if !self.allowed {continue}
- let mut target=None;
- ui.push_id(i,|ui|ui.collapsing(tr("details"),|ui|{
- for w in s["windows"].as_array().into_iter().flatten(){
- ui.label(w["title"].as_str().unwrap_or(""));
- if let Some(t)=w["target"].as_str().filter(|v|!v.is_empty()){
- if ui.button(t).clicked(){target=Some(t.to_owned());}
- }
- for tab in w["tabs"].as_array().into_iter().flatten(){
- if let Some(t)=tab["url"].as_str().filter(|u|u.starts_with("http")){
- if ui.button(t).clicked(){target=Some(t.to_owned());}
- }
- }
- }
- }));
- if let Some(t)=target{self.access()?;win::launch(&t,"")?;}
- if ui.button(tr("restoreWorkspace")).clicked(){
- self.access()?;let count=win::restore(&self.sessions[i],&self.id)?;
- self.msg=format!("{count} / {n} цонх танигдлаа");
- }
- if ui.button(if self.delete==id{"Устгахыг батлах"}else{tr("delete")}).clicked(){
- self.access()?;
- if self.delete==id{self.db.execute("DELETE FROM sessions WHERE id=?",[id])?;self.reload()?;break}
- self.delete=id;
- }
- }
  Ok(())
  }
  fn home(&mut self,ui:&mut egui::Ui)->Result<()>{
@@ -183,8 +136,10 @@ impl App{
  let response=ui.add_sized([ui.available_width(),36.],egui::TextEdit::singleline(&mut self.query).hint_text(tr("search")));
  if self.focus{response.request_focus();self.focus=false;}
  let q=self.query.to_lowercase();
+ if ui.button(if self.oldest{tr("oldest")}else{tr("newest")}).clicked(){self.oldest=!self.oldest;}
  let mut count=0;
- for i in 0..self.rows.len(){
+ for j in 0..self.rows.len(){
+ let i=if self.oldest{self.rows.len()-1-j}else{j};
  let s=&self.rows[i];
  if (self.page==0 && s.done!=0)||(self.page==1 && s.pinned==0)||(self.page==2 && s.done==0){continue}
  if !q.is_empty() && ![&s.title,&s.note,&s.project,&s.target,&s.position].iter().any(|v|v.to_lowercase().contains(&q)){continue}
@@ -193,7 +148,7 @@ impl App{
  egui::Frame::new().fill(CARD).corner_radius(12).inner_margin(16).show(ui,|ui|{
  ui.set_min_width(ui.available_width());
  if !s.project.is_empty(){ui.colored_label(MINT,&s.project);}
- ui.label(RichText::new(&s.title).size(20.).strong());
+ if ui.add(egui::Label::new(RichText::new(&s.title).size(20.).strong()).sense(egui::Sense::click())).double_clicked() && self.allowed{act=1;}
  ui.label(&s.note);
  ui.weak(format!("{}   {}",s.target,s.position));
  if self.allowed{ui.horizontal_wrapped(|ui|{
@@ -232,6 +187,7 @@ impl eframe::App for App{
  if action=="new"{self.new_spot(String::new());}}
  }
  }
+ if let Err(e)=self.poll(ctx){self.msg=e.to_string();}
  ctx.request_repaint_after(Duration::from_secs(60));
  if self.tick.elapsed().as_secs()>=60{self.tick=Instant::now();if let Err(e)=self.access(){self.msg=e.to_string();}}
  while let Ok(event)=self.rx.try_recv(){
@@ -251,7 +207,7 @@ impl eframe::App for App{
  if ui.selectable_label(self.page==i,*label).clicked(){self.page=i;self.msg.clear();self.query.clear();self.delete.clear();}
  }
  });
- ui.separator();ui.weak(&self.active_key);ui.colored_label(MINT,&self.license);ui.weak("0.7.0  /  Rust");
+ ui.separator();ui.weak(&self.active_key);ui.colored_label(MINT,&self.license);ui.weak("0.8.0  /  Rust");
  });
  egui::CentralPanel::default().show(ctx,|ui|{
  ui.add_space(18.);

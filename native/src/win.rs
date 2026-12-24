@@ -69,7 +69,10 @@ unsafe extern "system" fn visit(h:HWND,l:LPARAM)->BOOL{
  let mut r:RECT=std::mem::zeroed();
  if GetWindowRect(h,&mut r)==0 || r.right<=r.left || r.bottom<=r.top{return 1}
  let show=if IsIconic(h)!=0{2}else if IsZoomed(h)!=0{3}else{1};
- items.push(json!({"id":Uuid::new_v4().to_string(),"title":text,"exe":"","app":"","target":"","position":"","kind":"app","show":show,"rect":[r.left,r.top,r.right,r.bottom],"hwnd":h as usize,"pid":pid,"started":started,"unsaved":false,"tabs":[]}));
+ let exe=image_path(pid);
+ let app=Path::new(&exe).file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+ if app.chars().count()>160{return 1}
+ items.push(json!({"id":Uuid::new_v4().to_string(),"title":text,"exe":exe,"app":app,"target":"","position":"","kind":"app","show":show,"rect":[r.left,r.top,r.right,r.bottom],"hwnd":h as usize,"pid":pid,"started":started,"unsaved":false,"tabs":[]}));
  1
 }
 pub fn snapshot(name:&str,device:&str)->Result<Value>{
@@ -77,10 +80,12 @@ pub fn snapshot(name:&str,device:&str)->Result<Value>{
  unsafe{EnumWindows(Some(visit),&mut windows as *mut _ as isize);}
  ensure!(!windows.is_empty(),"Хадгалах цонх олдсонгүй");
  ensure!(!name.trim().is_empty() && name.chars().count()<=160,"Нэр оруулна уу");
- let s=json!({"version":1,"id":Uuid::new_v4().to_string(),"name":name,"machine":device,"created":crate::now(),"note":"","warnings":[],"windows":windows});
+ let warnings=if enrich(&mut windows).is_err(){vec!["Зарим цонхны хаягийг уншиж чадсангүй"]}else{vec![]};
+ let s=json!({"version":1,"id":Uuid::new_v4().to_string(),"name":name,"machine":device,"created":crate::now(),"note":"","warnings":warnings,"windows":windows});
  validate(&s)?;Ok(s)
 }
 pub fn validate(s:&Value)->Result<()>{
+ ensure!(s["windows"].as_array().is_some_and(|v|v.len()<=256));
  let mut ids=std::collections::HashSet::new();
  for w in s["windows"].as_array().ok_or(anyhow::anyhow!("windows"))?{
  for(k,n)in[("id",100),("title",512),("app",160),("target",4096),("position",160),("exe",32760)]{ensure!(w[k].as_str().is_some_and(|v|v.chars().count()<=n && !v.contains('\0')));}
@@ -111,10 +116,14 @@ pub fn restore(s:&Value,id:&str)->Result<usize>{
  if w["pid"]!=pid || w["started"]!=time || w["title"]!=title(h){continue}
  let r:Vec<i32>=serde_json::from_value(w["rect"].clone())?;
  if w["show"]==1 {
- let left=GetSystemMetrics(SM_XVIRTUALSCREEN);
- let top=GetSystemMetrics(SM_YVIRTUALSCREEN);
- let width=GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
- let height=GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+ use windows_sys::Win32::Graphics::Gdi::*;
+ let rect=RECT{left:r[0],top:r[1],right:r[2],bottom:r[3]};
+ let monitor=MonitorFromRect(&rect,MONITOR_DEFAULTTONEAREST);
+ let mut info:MONITORINFO=std::mem::zeroed();
+ info.cbSize=std::mem::size_of::<MONITORINFO>() as u32;
+ if GetMonitorInfoW(monitor,&mut info)==0{continue}
+ let a=info.rcWork;
+ let(left,top,width,height)=(a.left,a.top,a.right-a.left,a.bottom-a.top);
  let (x,y)=((r[2]-r[0]).min(width),(r[3]-r[1]).min(height));
  ShowWindowAsync(h,SW_RESTORE);
  if SetWindowPos(h,null_mut(),r[0].clamp(left,left+width-x),r[1].clamp(top,top+height-y),x,y,SWP_NOACTIVATE|SWP_NOZORDER|SWP_ASYNCWINDOWPOS)==0{continue}
@@ -143,4 +152,76 @@ unsafe fn capture(h:HWND)->Option<(String,String)>{
  let target=data["target"].as_str()?;
  if !crate::db::valid(target){return None}
  Some((target.into(),data["position"].as_str().unwrap_or("").into()))
+}
+
+unsafe fn image_path(pid:u32)->String{
+ let h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid);
+ if h.is_null(){return String::new()}
+ let mut v=vec![0u16;32760];let mut n=v.len() as u32;
+ let ok=QueryFullProcessImageNameW(h,0,v.as_mut_ptr(),&mut n);
+ CloseHandle(h);
+ if ok==0{String::new()}else{String::from_utf16_lossy(&v[..n as usize])}
+}
+fn system()->Result<std::path::PathBuf>{
+ Ok(std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or(anyhow::anyhow!("SystemRoot"))?).join("System32"))
+}
+fn enrich(windows:&mut [Value])->Result<()>{
+ use std::{process::{Command,Stdio},os::windows::process::CommandExt,time::{Instant,Duration},io::{Read,Write}};
+ let mut child=Command::new(system()?.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+ .args(["-NoLogo","-NoProfile","-NonInteractive","-Command",include_str!("details.ps1")])
+ .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+ let data:Vec<_>=windows.iter().map(|w|json!({"hwnd":w["hwnd"],"app":w["app"]})).collect();
+ let mut input=child.stdin.take().unwrap();
+ std::thread::spawn(move||{let _=input.write_all(json!(data).to_string().as_bytes());});
+ let output=child.stdout.take().unwrap();
+ let reader=std::thread::spawn(move||{let mut buf=Vec::new();let _=output.take(4000000).read_to_end(&mut buf);buf});
+ let start=Instant::now();
+ while child.try_wait()?.is_none(){
+ if start.elapsed()>Duration::from_secs(12){let _=child.kill();let _=child.wait();anyhow::bail!("Timeout")}
+ std::thread::sleep(Duration::from_millis(50));
+ }
+ let buf=reader.join().map_err(|_|anyhow::anyhow!("Read"))?;
+ let details:Value=serde_json::from_slice(buf.strip_prefix(&[239,187,191]).unwrap_or(&buf))?;
+ for w in windows{
+ let d=&details[w["hwnd"].to_string()];
+ if matches!(d["kind"].as_str(),Some("browser"|"document"|"folder")){
+ w["kind"]=d["kind"].clone();w["unsaved"]=(d["unsaved"]==true).into();
+ let t=d["target"].as_str().unwrap_or("");
+ if crate::db::valid(t)&&t.chars().count()<=4096{w["target"]=t.into();}
+ w["position"]=d["position"].as_str().unwrap_or("").chars().take(160).collect::<String>().into();
+ }
+ }
+ Ok(())
+}
+pub fn hibernate()->Result<()>{
+ use std::os::windows::process::CommandExt;
+ ensure!(std::process::Command::new(system()?.join("shutdown.exe")).arg("/h").creation_flags(0x08000000).status()?.success(),"Windows ичээнд орох горимыг дэмжихгүй байна");
+ Ok(())
+}
+fn approved_exe(exe:&str)->bool{
+ let path=Path::new(exe);
+ let file=path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+ let roots=["ProgramFiles","ProgramFiles(x86)","ProgramW6432","SystemRoot"];
+ path.is_absolute() && file.ends_with(".exe") && !exe.to_lowercase().contains("\\windowsapps\\") &&
+ !matches!(file.as_str(),"cmd.exe"|"powershell.exe"|"pwsh.exe"|"rundll32.exe"|"mshta.exe"|"wscript.exe"|"cscript.exe"|"regsvr32.exe"|"msiexec.exe"|"applicationframehost.exe"|"shutdown.exe"|"explorer.exe"|"backhere.exe") &&
+ path.canonicalize().is_ok_and(|p|roots.iter().filter_map(std::env::var_os).filter_map(|d|Path::new(&d).canonicalize().ok()).any(|dir|p.starts_with(dir)))
+}
+pub fn reopen(w:&Value,local:bool,stop:&std::sync::atomic::AtomicBool)->Result<String>{
+ let tabs=w["tabs"].as_array().filter(|v|!v.is_empty());
+ let target=w["target"].as_str().unwrap_or("");
+ if let Some(tabs)=tabs{
+ let mut n=0;
+ for tab in tabs{
+ if stop.load(std::sync::atomic::Ordering::Relaxed){break}
+ let url=tab["url"].as_str().unwrap_or("");
+ if url.starts_with("http") && launch(url,"").is_ok(){n+=1}
+ std::thread::sleep(std::time::Duration::from_millis(100));
+ }
+ return Ok(format!("{} / {} таб",n,tabs.len()))
+ }
+ if !target.is_empty(){launch(target,w["position"].as_str().unwrap_or(""))?;return Ok("Хаягийг нээлээ".into())}
+ let exe=w["exe"].as_str().unwrap_or("");
+ ensure!(local && approved_exe(exe),"Гараар нээнэ үү");
+ std::process::Command::new(exe).spawn()?;
+ Ok("Программыг нээлээ".into())
 }

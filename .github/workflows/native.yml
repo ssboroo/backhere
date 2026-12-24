@@ -3,6 +3,8 @@ on:
   push:
     branches: [backhere-rust, main]
     paths: ['native/**', '.github/workflows/native.yml']
+  pull_request:
+    paths: ['native/**', '.github/workflows/native.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,3 +24,19 @@ jobs:
           cache-on-failure: true
       - run: cargo test --release
       - run: cargo build --release
+      - name: Windows smoke
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "fresh-profile"
+          $exe = Get-Item target/release/BackHere.exe
+          Write-Host "BackHere.exe $($exe.Length) bytes"
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep 8
+          $p.Refresh()
+          if ($p.HasExited -or !$p.MainWindowHandle -or $p.MainWindowTitle -ne 'BackHere') { throw "Startup failed" }
+          $p.Kill()
+          Get-FileHash $exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BackHere-Rust-Windows-x64
+          path: native/target/release/BackHere.exe
+          if-no-files-found: error

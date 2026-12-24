@@ -28,13 +28,22 @@ unsafe fn title(h:HWND)->String{
  let mut s=[0u16;513];let n=GetWindowTextW(h,s.as_mut_ptr(),513);
  String::from_utf16_lossy(&s[..n as usize])
 }
-pub fn keys(ctx:eframe::egui::Context)->Receiver<Option<String>>{
+pub fn shortcut(value:&str)->Option<(u32,u32)>{
+ let mut keys:Vec<_>=value.split('+').map(|k|k.trim().to_ascii_uppercase()).collect();
+ let last=keys.pop()?;
+ if last.len()!=1 || !last.as_bytes()[0].is_ascii_alphanumeric() || keys.is_empty(){return None}
+ let mut mask=MOD_NOREPEAT;
+ for k in keys{mask|=match k.as_str(){"ALT"=>MOD_ALT,"CTRL"=>MOD_CONTROL,"SHIFT"=>MOD_SHIFT,_=>return None};}
+ Some((mask,last.as_bytes()[0] as u32))
+}
+pub fn keys(ctx:eframe::egui::Context,hotkey:&str)->Receiver<Option<(String,String,String)>>{
+ let (mask,vk)=shortcut(hotkey).unwrap_or((MOD_ALT|MOD_CONTROL|MOD_NOREPEAT,66));
  let(tx,rx)=std::sync::mpsc::channel();
  std::thread::spawn(move||unsafe{
- if RegisterHotKey(null_mut(),1,MOD_ALT|MOD_CONTROL|MOD_NOREPEAT,66)==0{let _=tx.send(None);ctx.request_repaint();return}
+ if RegisterHotKey(null_mut(),1,mask,vk)==0{let _=tx.send(None);ctx.request_repaint();return}
  let mut m:MSG=std::mem::zeroed();
  while GetMessageW(&mut m,null_mut(),0,0)>0{
- if m.message==0x312 {if tx.send(Some(title(GetForegroundWindow()))).is_err(){break}ctx.request_repaint();}
+ if m.message==0x312 {let h=GetForegroundWindow();let text=title(h);let (target,pos)=capture(h).unwrap_or_default();if tx.send(Some((text,target,pos))).is_err(){break}ctx.request_repaint();}
  }
  });
  rx
@@ -116,3 +125,22 @@ pub fn restore(s:&Value,id:&str)->Result<usize>{
  Ok(count)
 }
 #[test]fn safe(){assert!(!allowed(Path::new("invoice.PDF.exe")));assert!(!crate::db::valid("javascript:alert(1)"));assert!(allowed(Path::new("A.PDF")));}
+
+unsafe fn capture(h:HWND)->Option<(String,String)>{
+ use std::{process::{Command,Stdio},os::windows::process::CommandExt,time::{Duration,Instant}};
+ let (pid,time)=identity(h)?;
+ let script=include_str!("capture.ps1").replace("PROCESS_ID",&pid.to_string()).replace("WINDOW_ID",&(h as usize).to_string());
+ let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+ let mut child=Command::new(exe).args(["-NoLogo","-NoProfile","-NonInteractive","-Command",&script])
+ .creation_flags(0x08000000).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+ let start=Instant::now();
+ while child.try_wait().ok()?.is_none(){
+ if start.elapsed()>Duration::from_secs(4){let _=child.kill();let _=child.wait();return None}
+ std::thread::sleep(Duration::from_millis(40));
+ }
+ if identity(h)?!=(pid,time){return None}
+ let data:Value=serde_json::from_slice(&child.wait_with_output().ok()?.stdout).ok()?;
+ let target=data["target"].as_str()?;
+ if !crate::db::valid(target){return None}
+ Some((target.into(),data["position"].as_str().unwrap_or("").into()))
+}

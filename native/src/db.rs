@@ -122,3 +122,30 @@ pub fn import(db:&mut Connection,path:&Path)->Result<()>{
  assert_eq!(list(&db)?[0].title,"Өглөө");
  drop(db);drop(open(&dir)?);std::fs::remove_dir_all(dir)?;Ok(())
 }
+
+pub fn browser(path:&Path)->Result<Value>{
+ ensure!(path.metadata()?.len()<=10000000);
+ let v:Value=serde_json::from_slice(&std::fs::read(path)?)?;
+ ensure!(v["format"]=="backhere-browser" && v["version"]==1);
+ let browser=v["browser"].as_str().unwrap_or("");
+ ensure!(matches!(browser,"chrome.exe"|"msedge.exe"|"firefox.exe"|"brave.exe"|"opera.exe"|"vivaldi.exe"));
+ let arr=v["windows"].as_array().ok_or(anyhow::anyhow!("windows"))?;
+ ensure!(arr.len()<=64);
+ let mut windows=vec![];
+ for w in arr {
+ if !w["incognito"].is_null() && w["incognito"]!=false{continue}
+ let tabs=w["tabs"].as_array().ok_or(anyhow::anyhow!("tabs"))?;
+ if tabs.is_empty(){continue}
+ ensure!(tabs.len()<=200);
+ let mut cleaned=vec![];
+ for t in tabs{
+ let url=t["url"].as_str().unwrap_or("");
+ ensure!(url.len()<=4096 && url.starts_with("http") && valid(url));
+ let title:String=t["title"].as_str().unwrap_or("").chars().take(512).collect();
+ cleaned.push(json!({"title":title,"url":url,"active":t["active"]==true,"pinned":t["pinned"]==true}));
+ }
+ windows.push(json!({"id":Uuid::new_v4().to_string(),"title":browser,"exe":"","app":browser,"target":"","position":"","kind":"browser","show":1,"rect":[0,0,960,720],"hwnd":0,"pid":0,"started":0,"unsaved":false,"tabs":cleaned}));
+ }
+ ensure!(!windows.is_empty());
+ Ok(json!({"id":Uuid::new_v4().to_string(),"name":format!("Browser · {browser}"),"note":"","machine":"","created":crate::now(),"version":1,"windows":windows,"warnings":[]}))
+}
